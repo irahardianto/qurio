@@ -25,6 +25,93 @@ logger = structlog.get_logger(__name__)
 CRAWL_MAX_RETRIES = 2
 CRAWL_INITIAL_BACKOFF_S = 2.0
 
+# File extensions that should not be crawled (binary downloads, media, etc.)
+SKIP_EXTENSIONS = frozenset(
+    {
+        # Archives & compressed
+        ".tar.gz",
+        ".tgz",
+        ".tar.bz2",
+        ".tar.xz",
+        ".zip",
+        ".gz",
+        ".bz2",
+        ".xz",
+        ".7z",
+        ".rar",
+        # Installers & packages
+        ".msi",
+        ".exe",
+        ".dmg",
+        ".pkg",
+        ".deb",
+        ".rpm",
+        ".apk",
+        ".appimage",
+        # Disk images
+        ".iso",
+        ".img",
+        # Binary / compiled
+        ".bin",
+        ".dll",
+        ".so",
+        ".dylib",
+        ".o",
+        ".a",
+        ".lib",
+        ".wasm",
+        # Images
+        ".png",
+        ".jpg",
+        ".jpeg",
+        ".gif",
+        ".svg",
+        ".ico",
+        ".webp",
+        ".bmp",
+        ".tiff",
+        ".tif",
+        # Media
+        ".mp3",
+        ".mp4",
+        ".avi",
+        ".mov",
+        ".wmv",
+        ".flv",
+        ".webm",
+        ".ogg",
+        ".wav",
+        ".flac",
+        ".aac",
+        # Documents (non-text)
+        ".pdf",
+        ".doc",
+        ".docx",
+        ".xls",
+        ".xlsx",
+        ".ppt",
+        ".pptx",
+        ".epub",
+        # Fonts
+        ".woff",
+        ".woff2",
+        ".ttf",
+        ".otf",
+        ".eot",
+        # Data
+        ".sqlite",
+        ".db",
+        ".sql",
+    }
+)
+
+
+def _is_crawlable_url(url: str) -> bool:
+    """Return False for URLs pointing to binary/download files."""
+    path = urlparse(url).path.lower()
+    return not any(path.endswith(ext) for ext in SKIP_EXTENSIONS)
+
+
 INSTRUCTION = """
     Extract technical content from this software documentation page.
     
@@ -115,6 +202,10 @@ def _classify_crawl_error(error_message: str) -> IngestionError:
     if "ROBOTS" in msg_upper or "BLOCKED" in msg_upper or "FORBIDDEN" in msg_upper:
         return IngestionError(ERR_CRAWL_BLOCKED, error_message)
 
+    # Download trigger — URL redirected to a file download (permanent, retrying won't help)
+    if "DOWNLOAD IS STARTING" in msg_upper:
+        return IngestionError(ERR_CRAWL_BLOCKED, error_message)
+
     # Default: treat as timeout (transient) to be safe — better to retry than drop
     return IngestionError(ERR_CRAWL_TIMEOUT, error_message)
 
@@ -163,8 +254,8 @@ def extract_web_metadata(result, url: str) -> dict:
             if urlparse(full_url).netloc == base_domain:
                 internal_links.append(full_url)
 
-    # De-duplicate
-    internal_links = list(set(internal_links))
+    # De-duplicate and filter non-crawlable URLs (binaries, media, etc.)
+    internal_links = [u for u in set(internal_links) if _is_crawlable_url(u)]
 
     # Extract title (simplistic regex fallback if not in result)
     title = ""
@@ -238,6 +329,12 @@ async def handle_web_task(
     Retries transient crawl errors with exponential backoff before escalating.
     """
     logger.info("crawl_starting", operation="handle_web_task", url=url)
+
+    # Fast-fail for binary/non-crawlable URLs (in case they were queued before filtering was added)
+    if not _is_crawlable_url(url):
+        logger.info("crawl_skipped_binary", operation="handle_web_task", url=url)
+        return []
+
     start = time_mod.monotonic()
 
     # Use passed api_key or fallback to settings

@@ -165,6 +165,37 @@ func TestDiscoverLinks_Comprehensive(t *testing.T) {
 			},
 			want: []string{"https://example.com/foo%20bar"},
 		},
+		{
+			name: "Binary Extensions Filtered",
+			args: args{
+				sourceID: "src1",
+				host:     "go.dev",
+				links: []string{
+					"https://go.dev/dl/go1.21.2.linux-amd64.tar.gz",
+					"https://go.dev/dl/go1.10.5.windows-386.msi",
+					"https://go.dev/dl/go1.21.2.windows-amd64.zip",
+					"https://go.dev/dl/go1.21.2.darwin-amd64.pkg",
+					"https://go.dev/doc/install",
+				},
+				maxDepth: 5,
+			},
+			want: []string{"https://go.dev/doc/install"},
+		},
+		{
+			name: "Normal Pages Pass Through With Binary Siblings",
+			args: args{
+				sourceID: "src1",
+				host:     "example.com",
+				links: []string{
+					"https://example.com/docs/api",
+					"https://example.com/logo.png",
+					"https://example.com/about",
+					"https://example.com/report.pdf",
+				},
+				maxDepth: 5,
+			},
+			want: []string{"https://example.com/docs/api", "https://example.com/about"},
+		},
 	}
 
 	for _, tt := range tests {

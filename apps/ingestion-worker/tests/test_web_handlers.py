@@ -577,6 +577,19 @@ async def test_classify_crawl_error_forbidden():
     assert err.code == ERR_CRAWL_BLOCKED
 
 
+@pytest.mark.asyncio
+async def test_classify_crawl_error_download_is_permanent():
+    """Download is starting errors should be permanent (no retries)."""
+    from handlers.web import _classify_crawl_error
+    from exceptions import ERR_CRAWL_BLOCKED
+
+    err = _classify_crawl_error(
+        "Page.goto: Download is starting\nCall log:\n"
+        '  - navigating to "https://go.dev/s/logos"'
+    )
+    assert err.code == ERR_CRAWL_BLOCKED
+
+
 # --- Embedding Content Extraction Tests ---
 
 
@@ -972,3 +985,109 @@ async def test_handle_web_task_uses_temperature_zero():
             call_kwargs.kwargs.get("temperature") == 0.0
             or call_kwargs[1].get("temperature") == 0.0
         )
+
+
+# --- Binary URL Filtering Tests ---
+
+
+def test_is_crawlable_url_blocks_tar_gz():
+    """Verify .tar.gz download URLs are not crawlable."""
+    from handlers.web import _is_crawlable_url
+
+    assert _is_crawlable_url("https://go.dev/dl/go1.21.2.openbsd-arm.tar.gz") is False
+
+
+def test_is_crawlable_url_blocks_msi():
+    """Verify .msi installer URLs are not crawlable."""
+    from handlers.web import _is_crawlable_url
+
+    assert _is_crawlable_url("https://go.dev/dl/go1.10.5.windows-386.msi") is False
+
+
+def test_is_crawlable_url_blocks_zip():
+    """Verify .zip archive URLs are not crawlable."""
+    from handlers.web import _is_crawlable_url
+
+    assert _is_crawlable_url("https://example.com/release-v2.0.zip") is False
+
+
+def test_is_crawlable_url_blocks_exe():
+    """Verify .exe installer URLs are not crawlable."""
+    from handlers.web import _is_crawlable_url
+
+    assert _is_crawlable_url("https://example.com/setup.exe") is False
+
+
+def test_is_crawlable_url_blocks_images():
+    """Verify image URLs are not crawlable."""
+    from handlers.web import _is_crawlable_url
+
+    assert _is_crawlable_url("https://example.com/logo.png") is False
+    assert _is_crawlable_url("https://example.com/photo.jpg") is False
+
+
+def test_is_crawlable_url_blocks_pdf():
+    """Verify PDF URLs are not crawlable."""
+    from handlers.web import _is_crawlable_url
+
+    assert _is_crawlable_url("https://example.com/whitepaper.pdf") is False
+
+
+def test_is_crawlable_url_allows_html_pages():
+    """Verify normal HTML pages are crawlable."""
+    from handlers.web import _is_crawlable_url
+
+    assert _is_crawlable_url("https://example.com/docs/api") is True
+    assert _is_crawlable_url("https://example.com/") is True
+    assert _is_crawlable_url("https://example.com/page.html") is True
+    assert _is_crawlable_url("https://example.com/docs/getting-started") is True
+
+
+def test_is_crawlable_url_allows_txt_files():
+    """Verify .txt files (like llms.txt) are crawlable."""
+    from handlers.web import _is_crawlable_url
+
+    assert _is_crawlable_url("https://example.com/llms.txt") is True
+    assert _is_crawlable_url("https://example.com/readme.txt") is True
+
+
+def test_extract_web_metadata_filters_binary_links():
+    """Verify extract_web_metadata strips binary download URLs from links."""
+    from handlers.web import extract_web_metadata
+
+    result = MagicMock()
+    result.url = "https://go.dev/dl"
+    result.links = {
+        "internal": [
+            {"href": "https://go.dev/doc"},
+            {"href": "https://go.dev/dl/go1.21.2.linux-amd64.tar.gz"},
+            {"href": "https://go.dev/dl/go1.21.2.windows-amd64.msi"},
+            {"href": "https://go.dev/dl/go1.21.2.windows-amd64.zip"},
+            {"href": "https://go.dev/blog"},
+        ]
+    }
+    result.markdown = "# Downloads"
+
+    meta = extract_web_metadata(result, "https://go.dev/dl")
+
+    assert "https://go.dev/doc" in meta["links"]
+    assert "https://go.dev/blog" in meta["links"]
+    # Binary URLs should be filtered out
+    assert "https://go.dev/dl/go1.21.2.linux-amd64.tar.gz" not in meta["links"]
+    assert "https://go.dev/dl/go1.21.2.windows-amd64.msi" not in meta["links"]
+    assert "https://go.dev/dl/go1.21.2.windows-amd64.zip" not in meta["links"]
+
+
+@pytest.mark.asyncio
+async def test_handle_web_task_skips_binary_url():
+    """Verify handle_web_task returns empty list immediately for binary URLs."""
+    from handlers.web import handle_web_task
+
+    # Use a binary URL
+    url = "https://example.com/file.tar.gz"
+
+    # Call handler
+    results = await handle_web_task(url)
+
+    # Should return empty list and NOT raise any error
+    assert results == []
